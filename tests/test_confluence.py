@@ -8,36 +8,31 @@ from __future__ import annotations
 
 import pytest
 
-from jira_mcp import client, config
+from jira_mcp import client, config, connection
 from jira_mcp.tools import confluence
 
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Point the (lazily built, cached) clients at a fake instance."""
-    monkeypatch.setenv("JIRA_URL", "https://jira.example.com")
-    monkeypatch.setenv("JIRA_PERSONAL_TOKEN", "jira-token")
     monkeypatch.setenv("CONFLUENCE_URL", "https://wiki.example.com/")
-    monkeypatch.delenv("CONFLUENCE_PERSONAL_TOKEN", raising=False)
-    for cached in (config.get_settings, config.get_confluence_settings, client.get_confluence):
-        cached.cache_clear()
 
 
 def test_confluence_token_falls_back_to_the_jira_one() -> None:
-    url, token, ssl_verify, timeout = config.resolved_confluence_settings()
-    assert (url, token, ssl_verify, timeout) == (
-        "https://wiki.example.com/",
-        "jira-token",
-        True,
-        75,
-    )
+    conn = connection.from_env()
+    assert (
+        conn.confluence_url,
+        conn.confluence_token,
+        conn.confluence_ssl_verify,
+        conn.confluence_timeout,
+    ) == ("https://wiki.example.com/", "jira-token", True, 75)
 
 
 def test_missing_confluence_url_is_a_readable_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CONFLUENCE_URL", raising=False)
     config.get_confluence_settings.cache_clear()
     with pytest.raises(RuntimeError, match="CONFLUENCE_URL"):
-        config.resolved_confluence_settings()
+        client.get_confluence()
 
 
 def test_build_cql_combines_the_filters() -> None:

@@ -152,6 +152,23 @@ def _is_absence(worklog: dict[str, Any]) -> bool:
     return False
 
 
+def _one(project: str | None) -> list[str] | None:
+    """A single optional project key as the list ``_fetch_worklogs`` filters by."""
+    return [project] if project else None
+
+
+def _project_keys(projects: list[str]) -> list[str]:
+    """Normalise caller-supplied project keys: trimmed, upper-case, de-duplicated."""
+    keys: list[str] = []
+    for project in projects:
+        key = project.strip().upper()
+        if key and key not in keys:
+            keys.append(key)
+    if not keys:
+        raise ValueError("projects must contain at least one project key")
+    return keys
+
+
 def _parse_breakdown(breakdown: str | None) -> set[str]:
     """Parse the ``breakdown`` argument into a set of grouping dimensions.
 
@@ -181,7 +198,7 @@ def _fetch_worklogs(
     workers: list[str] | None,
     date_from: str,
     date_to: str,
-    project: str | None,
+    projects: list[str] | None,
     team_id: int | None = None,
     include_subtasks: bool | None = None,
 ) -> list[dict[str, Any]]:
@@ -189,7 +206,8 @@ def _fetch_worklogs(
 
     Filters compose server-side: ``workers`` restricts to specific Tempo
     workers, ``team_id`` restricts to a Tempo team's worklogs (the ``teamId``
-    filter behind the "Logged Time" report), ``project`` restricts to a project.
+    filter behind the "Logged Time" report), ``projects`` restricts to those
+    project keys (any of them).
 
     Tempo Timesheets v4 ``/worklogs/search`` (``SearchParamsBean``) has no
     pagination fields — it returns every matching worklog in a single response —
@@ -202,8 +220,8 @@ def _fetch_worklogs(
         search_params["worker"] = workers
     if team_id is not None:
         search_params["teamId"] = [team_id]
-    if project:
-        search_params["projectKey"] = [project]
+    if projects:
+        search_params["projectKey"] = list(projects)
     if include_subtasks is not None:
         search_params["includeSubtasks"] = include_subtasks
 
@@ -613,7 +631,7 @@ def register(mcp: FastMCP) -> None:
         """
         dims = _parse_breakdown(breakdown)
         worker = worker_key(username)
-        worklogs = _fetch_worklogs([worker], date_from, date_to, project)
+        worklogs = _fetch_worklogs([worker], date_from, date_to, _one(project))
         absence_seconds = 0
         if exclude_absence:
             worklogs, absence_seconds = _split_absence(worklogs)
@@ -674,7 +692,7 @@ def register(mcp: FastMCP) -> None:
             raise ValueError("usernames must not be empty")
         dims = _parse_breakdown(breakdown)
         workers, displays = _resolve_workers(usernames)
-        worklogs = _fetch_worklogs(workers, date_from, date_to, project)
+        worklogs = _fetch_worklogs(workers, date_from, date_to, _one(project))
         absence_seconds = 0
         if exclude_absence:
             worklogs, absence_seconds = _split_absence(worklogs)
@@ -752,7 +770,7 @@ def register(mcp: FastMCP) -> None:
             None,
             date_from,
             date_to,
-            project=None,
+            projects=None,
             team_id=team_id,
             include_subtasks=include_subtasks,
         )
@@ -809,6 +827,78 @@ def register(mcp: FastMCP) -> None:
                 "hours": _seconds_to_hours(sum(excluded.values())),
                 "workers": sorted(excluded, key=lambda w: excluded[w], reverse=True),
             }
+        return result
+
+    @mcp.tool()
+    def get_projects_worklog(
+        projects: list[str],
+        date_from: str,
+        date_to: str,
+        breakdown: str | None = None,
+        exclude_absence: bool = False,
+    ) -> dict[str, Any]:
+        """Hours everyone logged on one or more projects in a date range, per worker.
+
+        The report for a project or a group of projects ("сколько часов списали
+        на PLAT и BILL за неделю, кто и сколько"): one Tempo Timesheets search
+        filtered by project covers every project in ``projects`` for
+        ``[date_from, date_to]`` (both inclusive) — a single request, whatever
+        the number of projects or people. Nobody has to be named up front: every
+        worker who logged time there appears in ``by_user``.
+
+        ``by_project`` (hours per project) is always included, with a zero entry
+        for a requested project nobody logged on. ``by_user`` lists each worker
+        with a readable ``display`` name; ``breakdown`` nests that worker's own
+        split inside their entry.
+
+        Args:
+            projects: Project keys, e.g. ``["PLAT", "BILL"]``.
+            date_from: Start date, inclusive, ``YYYY-MM-DD``.
+            date_to: End date, inclusive, ``YYYY-MM-DD``.
+            breakdown: Optional per-worker grouping — ``day``, ``project``,
+                ``issue``, ``account``, ``both`` (=project+issue), ``all``, or a
+                comma combo like ``day,project``. Each requested dimension
+                appears as ``by_day`` / ``by_project`` / ``by_issue`` /
+                ``by_account`` inside every worker's entry (still one request —
+                never call this once per project or per user).
+            exclude_absence: Drop vacation / sick-leave worklogs (Tempo's
+                ``Absence`` account). Off by default so totals match Tempo.
+        """
+        keys = _project_keys(projects)
+        dims = _parse_breakdown(breakdown)
+        worklogs = _fetch_worklogs(None, date_from, date_to, keys)
+        absence_seconds = 0
+        if exclude_absence:
+            worklogs, absence_seconds = _split_absence(worklogs)
+        agg = _aggregate(worklogs)
+
+        for key in keys:
+            agg.by_project.setdefault(key, 0)
+        if "account" in dims:
+            agg.account_name = {**_fetch_account_names(), **agg.account_name}
+
+        # Worklogs often carry only the opaque ``JIRAUSER…`` key; ask Jira for
+        # the names Tempo left out (cached, so a repeat report costs nothing).
+        display = dict(agg.worker_display)
+        for worker in agg.by_worker:
+            if worker not in display and (name := display_name(worker)):
+                display[worker] = name
+
+        result: dict[str, Any] = {
+            "projects": keys,
+            "date_from": date_from,
+            "date_to": date_to,
+            "exclude_absence": exclude_absence,
+            "excluded_absence_hours": _seconds_to_hours(absence_seconds),
+            "total_hours": _seconds_to_hours(agg.total_seconds),
+            "total_seconds": agg.total_seconds,
+            "worklog_count": len(worklogs),
+            "worker_count": len(agg.by_worker),
+            "by_project": _seconds_map(agg.by_project),
+            "by_user": _render_users(agg, dims, display),
+        }
+        if "account" in dims:
+            result["by_account"] = _account_map(agg.by_account, agg.account_name)
         return result
 
     @mcp.tool()

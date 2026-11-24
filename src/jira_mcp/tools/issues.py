@@ -27,7 +27,6 @@ handle is refused up front rather than passed on for a bare HTTP 400.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from functools import lru_cache
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -35,6 +34,7 @@ from requests import HTTPError
 
 from .. import identity
 from ..client import get_jira
+from ..connection import per_connection_cache
 
 # Stable Greenhopper schema ids of the two agile custom fields. The field *name*
 # is localised and renameable; the schema type is not, so match on it first.
@@ -42,7 +42,7 @@ _EPIC_NAME_SCHEMA = "com.pyxis.greenhopper.jira:gh-epic-label"
 _EPIC_LINK_SCHEMA = "com.pyxis.greenhopper.jira:gh-epic-link"
 
 
-@lru_cache(maxsize=1)
+@per_connection_cache(maxsize=64)
 def _all_fields() -> list[dict[str, Any]]:
     """Every field defined on the instance, cached.
 
@@ -108,7 +108,7 @@ def _name_custom_fields(fields: Any, names: Mapping[str, str]) -> Any:
     return named
 
 
-@lru_cache(maxsize=1)
+@per_connection_cache(maxsize=64)
 def _issue_types() -> list[dict[str, Any]]:
     """All issue types on the instance (name, id, ``subtask`` flag), cached."""
     try:

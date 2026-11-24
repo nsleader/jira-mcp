@@ -3,7 +3,9 @@
 MCP-сервер для доступа к **Jira Server / Data Center** (и, опционально, к
 **Confluence Server / DC**) через
 [`atlassian-python-api`](https://github.com/atlassian-api/atlassian-python-api).
-Аутентификация — Personal Access Token (Bearer). Транспорт — stdio.
+Аутентификация — Personal Access Token (Bearer). Транспорт — stdio (личный
+сервер одного пользователя) или HTTP (общий сервер для многих пользователей,
+см. [«Общий HTTP-сервер»](#общий-http-сервер)).
 
 ## Требования
 
@@ -56,6 +58,55 @@ PAT создаётся в Jira: **Profile → Personal Access Tokens**; в Confl
 ```bash
 JIRA_URL=https://jira.example.com JIRA_PERSONAL_TOKEN=xxxx \
   uvx --from git+https://github.com/nsleader/jira-mcp.git jira-mcp
+```
+
+## Общий HTTP-сервер
+
+Один сервер на всех: например, бэкенд веб-приложения ходит в него от имени
+разных пользователей. Каждый запрос несёт PAT **своего** пользователя в
+заголовках, и вызов выполняется с правами этого пользователя:
+
+| Заголовок            | Обязателен | Описание                                         |
+|----------------------|------------|--------------------------------------------------|
+| `X-Jira-Token`       | да         | PAT пользователя в Jira                          |
+| `X-Confluence-Token` | нет        | PAT в Confluence; без него используется Jira PAT |
+| `Authorization`      | если задан `JIRA_MCP_API_KEY` | `Bearer <JIRA_MCP_API_KEY>` — ключ сервиса |
+
+Запрос без `X-Jira-Token` получает ошибку: в HTTP-режиме сервер **никогда** не
+подставляет токен из окружения, иначе любой вызывающий получил бы права его
+владельца. Адреса Jira и Confluence задаются только окружением сервера
+(`JIRA_URL`, `CONFLUENCE_URL`), из заголовков они не принимаются.
+
+Сервер stateless (streamable HTTP, JSON-ответы): запросы не привязаны к сессии,
+поэтому реплик может быть сколько угодно. Инструменты выполняются в пуле
+потоков, так что медленный запрос одного пользователя не задерживает других.
+Клиенты Jira/Confluence и кеши (поля, типы задач, логины ↔ ключи) хранятся
+отдельно для каждого токена.
+
+| Переменная            | По умолчанию | Описание                                          |
+|-----------------------|--------------|---------------------------------------------------|
+| `JIRA_MCP_TRANSPORT`  | `stdio`      | `stdio` или `http` (флаг `--transport`)           |
+| `JIRA_MCP_HOST`       | `127.0.0.1`  | Адрес (флаг `--host`); в контейнере — `0.0.0.0`   |
+| `JIRA_MCP_PORT`       | `8000`       | Порт (флаг `--port`)                              |
+| `JIRA_MCP_API_KEY`    | —            | Общий секрет для вызывающих сервисов              |
+| `JIRA_MCP_READ_ONLY`  | `false`      | Не регистрировать пишущие инструменты (флаг `--read-only`) |
+
+```bash
+JIRA_URL=https://jira.example.com CONFLUENCE_URL=https://wiki.example.com \
+JIRA_MCP_API_KEY=change-me \
+  uvx --from git+https://github.com/nsleader/jira-mcp.git jira-mcp \
+  --transport http --host 0.0.0.0 --port 8000 --read-only
+```
+
+Эндпоинты: `POST /mcp` (MCP) и `GET /healthz` (проверка живости, без ключа).
+`--read-only` убирает `add_comment`, `create_issue`, `transition_issue`,
+`assign_issue` и `add_worklog`: модели они даже не предлагаются.
+
+В Docker:
+
+```bash
+docker build -t jira-mcp .
+docker run -p 8000:8000 -e JIRA_URL=... -e JIRA_MCP_API_KEY=... jira-mcp --read-only
 ```
 
 ## Подключение к Claude Code
@@ -121,6 +172,7 @@ Claude Desktop запускает MCP-серверы с урезанным `PATH
 | `find_groups`          | Найти группы Jira по названию → узнать нужную для `get_all_users` |
 | `get_user_worklog`     | Часы одного пользователя за период (Tempo Timesheets)           |
 | `get_users_worklog`    | Часы по списку пользователей за период, с разбивкой по каждому  |
+| `get_projects_worklog` | Часы всех, кто логировал в один или несколько проектов за период, по сотрудникам и проектам — один запрос |
 | `get_team_worklog`     | Часы всех участников команды Tempo (`teamId`) за период — отчёт «Logged Time» |
 | `get_all_teams`        | Список всех команд Tempo (id, название, лид)                     |
 | `find_team`            | Найти команды Tempo по названию (подстрока) → получить `teamId`  |
@@ -137,9 +189,10 @@ Claude Desktop запускает MCP-серверы с урезанным `PATH
 ```
 src/jira_mcp/
 ├── config.py        # настройки из окружения (pydantic-settings)
-├── client.py        # фабрики Jira- и Confluence-клиентов (кеш)
+├── connection.py    # чьими токенами идёт вызов; кеши по подключению
+├── client.py        # фабрики Jira- и Confluence-клиентов (по подключению)
 ├── identity.py      # логин ↔ ключ пользователя: чем ловится «0 часов»
-├── server.py        # FastMCP + main()
+├── server.py        # FastMCP, stdio/HTTP, ключ сервиса, read-only, main()
 └── tools/
     ├── issues.py    # инструменты по задачам + create_issue, transition_issue, assign_issue
     ├── projects.py  # проекты и роли проекта (get_project_roles)

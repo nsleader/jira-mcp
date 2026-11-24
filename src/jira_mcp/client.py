@@ -1,45 +1,53 @@
-"""Factories for the atlassian-python-api Jira and Confluence clients."""
+"""Factories for the atlassian-python-api Jira and Confluence clients.
+
+Clients are built lazily, for the current connection (see
+:mod:`jira_mcp.connection`), and reused per connection: importing this module
+never touches the network or requires credentials to be present.
+"""
 
 from __future__ import annotations
 
-from functools import lru_cache
-
 from atlassian import Confluence, Jira
 
-from .config import get_settings, resolved_confluence_settings
+from .connection import current, per_connection_cache
+
+# One client per caller; an evicted one is simply rebuilt on the next call.
+_MAX_CLIENTS = 256
 
 
-@lru_cache(maxsize=1)
+@per_connection_cache(maxsize=_MAX_CLIENTS)
 def get_jira() -> Jira:
-    """Return a cached Jira client for a Server/Data Center instance.
-
-    Uses Personal Access Token (Bearer) authentication. The client is created
-    lazily on first use so importing this module never touches the network or
-    requires credentials to be present.
-    """
-    settings = get_settings()
+    """Return the Jira client (Server/Data Center, PAT Bearer auth) of the caller."""
+    conn = current()
     return Jira(
-        url=settings.url,
-        token=settings.personal_token,
+        url=conn.jira_url,
+        token=conn.jira_token,
         cloud=False,
-        verify_ssl=settings.ssl_verify,
-        timeout=settings.timeout,
+        verify_ssl=conn.jira_ssl_verify,
+        timeout=conn.jira_timeout,
     )
 
 
-@lru_cache(maxsize=1)
+@per_connection_cache(maxsize=_MAX_CLIENTS)
 def get_confluence() -> Confluence:
-    """Return a cached Confluence client for a Server/Data Center instance.
+    """Return the Confluence client (Server/Data Center, PAT Bearer auth) of the caller.
 
-    Same Bearer-PAT scheme as :func:`get_jira`, but a separate base URL and
-    (usually) a separate token — Confluence is its own application. Created
-    lazily, so a deployment that only configures Jira never pays for it.
+    Confluence is its own application, with its own base URL and (usually) its
+    own token, so ``CONFLUENCE_URL`` is never guessed from ``JIRA_URL`` —
+    that would point at Jira and produce confusing 404s.
     """
-    url, token, ssl_verify, timeout = resolved_confluence_settings()
+    conn = current()
+    if not conn.confluence_url:
+        raise RuntimeError(
+            "Confluence is not configured: set CONFLUENCE_URL (e.g. "
+            "https://confluence.example.com) in the MCP server's environment. "
+            "Set CONFLUENCE_PERSONAL_TOKEN (stdio) or send X-Confluence-Token "
+            "(HTTP) too, unless the Jira token also works there."
+        )
     return Confluence(
-        url=url,
-        token=token,
+        url=conn.confluence_url,
+        token=conn.confluence_token,
         cloud=False,
-        verify_ssl=ssl_verify,
-        timeout=timeout,
+        verify_ssl=conn.confluence_ssl_verify,
+        timeout=conn.confluence_timeout,
     )

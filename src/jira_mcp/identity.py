@@ -18,7 +18,7 @@ is a confident, plausible, wrong report ("Кутина logged 0 hours this week"
 So the tools take whatever the caller has and resolve it here, once, against
 ``rest/api/2/user``.
 
-Resolution is cached for the life of the process: logins and keys change about
+Resolution is cached per connection for the life of the process: logins and keys change about
 as often as people are renamed, and a report over a team otherwise pays one
 extra request per member.
 """
@@ -27,10 +27,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from functools import lru_cache
 from typing import Any
 
 from .client import get_jira
+from .connection import per_connection_cache
 
 # The shape Jira 6.1+ mints for a new account. Old accounts keep key == login,
 # which is exactly why we probe both orders instead of trusting the pattern.
@@ -60,7 +60,7 @@ def _lookup(params: dict[str, str]) -> dict[str, Any] | None:
     return user if isinstance(user, dict) and user.get("key") else None
 
 
-@lru_cache(maxsize=1024)
+@per_connection_cache(maxsize=1024)
 def resolve(user: str) -> Identity | None:
     """Resolve a login *or* a user key into both handles; ``None`` if unknown.
 
