@@ -152,9 +152,10 @@ def _is_absence(worklog: dict[str, Any]) -> bool:
     return False
 
 
-def _one(project: str | None) -> list[str] | None:
-    """A single optional project key as the list ``_fetch_worklogs`` filters by."""
-    return [project] if project else None
+def _project_filter(project: str | None, projects: list[str] | None) -> list[str] | None:
+    """``project`` and ``projects`` together, as the list ``_fetch_worklogs`` filters by."""
+    asked = [p for p in [project, *(projects or [])] if p and p.strip()]
+    return _project_keys(asked) if asked else None
 
 
 def _project_keys(projects: list[str]) -> list[str]:
@@ -607,6 +608,7 @@ def register(mcp: FastMCP) -> None:
         project: str | None = None,
         breakdown: str | None = None,
         exclude_absence: bool = False,
+        projects: list[str] | None = None,
     ) -> dict[str, Any]:
         """Total hours a user logged in a date range, optionally broken down.
 
@@ -628,10 +630,13 @@ def register(mcp: FastMCP) -> None:
                 nested inside each day; otherwise they are flat for the period.
             exclude_absence: Drop vacation / sick-leave worklogs (Tempo's
                 ``Absence`` account). Off by default so totals match Tempo.
+            projects: Optional project keys to restrict to (any of them);
+                combines with ``project``.
         """
         dims = _parse_breakdown(breakdown)
         worker = worker_key(username)
-        worklogs = _fetch_worklogs([worker], date_from, date_to, _one(project))
+        keys = _project_filter(project, projects)
+        worklogs = _fetch_worklogs([worker], date_from, date_to, keys)
         absence_seconds = 0
         if exclude_absence:
             worklogs, absence_seconds = _split_absence(worklogs)
@@ -644,6 +649,7 @@ def register(mcp: FastMCP) -> None:
             "date_from": date_from,
             "date_to": date_to,
             "project": project,
+            "projects": keys,
             "exclude_absence": exclude_absence,
             "excluded_absence_hours": _seconds_to_hours(absence_seconds),
             "total_hours": _seconds_to_hours(agg.total_seconds),
@@ -664,6 +670,7 @@ def register(mcp: FastMCP) -> None:
         project: str | None = None,
         breakdown: str | None = None,
         exclude_absence: bool = False,
+        projects: list[str] | None = None,
     ) -> dict[str, Any]:
         """Total hours a group of users logged in a date range, per user.
 
@@ -687,12 +694,15 @@ def register(mcp: FastMCP) -> None:
                 like ``day,project``. Each requested dimension appears as
                 ``by_day`` / ``by_project`` / ``by_issue`` inside every user's
                 entry (e.g. ``day`` → hours-per-day per worker in one call).
+            projects: Optional project keys to restrict to (any of them);
+                combines with ``project``.
         """
         if not usernames:
             raise ValueError("usernames must not be empty")
         dims = _parse_breakdown(breakdown)
         workers, displays = _resolve_workers(usernames)
-        worklogs = _fetch_worklogs(workers, date_from, date_to, _one(project))
+        keys = _project_filter(project, projects)
+        worklogs = _fetch_worklogs(workers, date_from, date_to, keys)
         absence_seconds = 0
         if exclude_absence:
             worklogs, absence_seconds = _split_absence(worklogs)
@@ -708,6 +718,7 @@ def register(mcp: FastMCP) -> None:
             "date_from": date_from,
             "date_to": date_to,
             "project": project,
+            "projects": keys,
             "exclude_absence": exclude_absence,
             "excluded_absence_hours": _seconds_to_hours(absence_seconds),
             "total_hours": _seconds_to_hours(agg.total_seconds),
@@ -734,6 +745,7 @@ def register(mcp: FastMCP) -> None:
         breakdown: str | None = None,
         only_active: bool = True,
         exclude_absence: bool = False,
+        projects: list[str] | None = None,
     ) -> dict[str, Any]:
         """Hours every member of a Tempo team logged in a date range, per worker.
 
@@ -764,13 +776,16 @@ def register(mcp: FastMCP) -> None:
                 totals match Tempo's own report; turn it on to read the numbers
                 as actual workload — otherwise a week of vacation looks
                 identical to a week of work (8h/day either way).
+            projects: Optional project keys: count only time logged on them.
+                The roster is unaffected, so members still appear with 0.
         """
         dims = _parse_breakdown(breakdown)
+        keys = _project_filter(None, projects)
         worklogs = _fetch_worklogs(
             None,
             date_from,
             date_to,
-            projects=None,
+            projects=keys,
             team_id=team_id,
             include_subtasks=include_subtasks,
         )
@@ -804,6 +819,7 @@ def register(mcp: FastMCP) -> None:
 
         result: dict[str, Any] = {
             "team_id": team_id,
+            "projects": keys,
             "date_from": date_from,
             "date_to": date_to,
             "include_subtasks": include_subtasks,

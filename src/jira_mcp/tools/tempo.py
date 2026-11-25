@@ -112,6 +112,16 @@ def _plan_project_key(alloc: dict[str, Any]) -> str:
     return str(key).split("-", 1)[0] if item.get("type") == "ISSUE" and "-" in key else str(key)
 
 
+def _in_projects(
+    allocations: list[dict[str, Any]], projects: list[str] | None
+) -> list[dict[str, Any]]:
+    """Keep the allocations targeting one of ``projects`` (all of them when None)."""
+    if not projects:
+        return allocations
+    keys = {p.strip().upper() for p in projects if p.strip()}
+    return [a for a in allocations if _plan_project_key(a).upper() in keys]
+
+
 def _iter_plan_days(
     alloc: dict[str, Any],
     range_from: date,
@@ -296,6 +306,7 @@ def register(mcp: FastMCP) -> None:
         date_from: str,
         date_to: str,
         breakdown: str | None = None,
+        projects: list[str] | None = None,
     ) -> dict[str, Any]:
         """What a user is planned for in Tempo Planner over a date range.
 
@@ -314,6 +325,8 @@ def register(mcp: FastMCP) -> None:
             breakdown: Pass ``day`` to add ``by_day`` — planned hours for each
                 date in the range, split by project inside each day. Omit for
                 the compact view (plans + per-project totals only).
+            projects: Optional project keys: only plans targeting them (a
+                project, or an issue in it) count.
 
         Returns ``plans`` (each allocation with its ``hours_per_day``, period
         and target project/issue), ``by_project`` totals for the range, and
@@ -324,7 +337,7 @@ def register(mcp: FastMCP) -> None:
         range_from, range_to = _parse_range(date_from, date_to)
 
         login = planner_login(username)
-        allocations = _fetch_allocations([login], date_from, date_to)
+        allocations = _in_projects(_fetch_allocations([login], date_from, date_to), projects)
         agg, working_days = _aggregate_user(
             login, allocations, date_from, date_to, range_from, range_to
         )
@@ -357,6 +370,7 @@ def register(mcp: FastMCP) -> None:
         date_from: str,
         date_to: str,
         breakdown: str | None = None,
+        projects: list[str] | None = None,
     ) -> dict[str, Any]:
         """What a group of users is planned for in Tempo Planner, per user.
 
@@ -375,6 +389,8 @@ def register(mcp: FastMCP) -> None:
             breakdown: Pass ``day`` to add ``by_day`` inside every user's
                 entry — planned hours for each date, split by project within
                 each day. Omit for the compact view.
+            projects: Optional project keys: only plans targeting them (a
+                project, or an issue in it) count.
 
         Returns ``by_user`` (each user's ``plans``, ``by_project`` totals and
         optionally ``by_day``, users sorted by planned hours desc; users with
@@ -387,7 +403,7 @@ def register(mcp: FastMCP) -> None:
         range_from, range_to = _parse_range(date_from, date_to)
 
         logins = _resolve_assignees(usernames)
-        allocations = _fetch_allocations(logins, date_from, date_to)
+        allocations = _in_projects(_fetch_allocations(logins, date_from, date_to), projects)
         per_user: dict[str, list[dict[str, Any]]] = {u: [] for u in logins}
         for alloc in allocations:
             per_user.setdefault(_alloc_assignee(alloc), []).append(alloc)

@@ -107,3 +107,38 @@ def test_an_empty_project_list_is_refused(jira: _FakeJira) -> None:
 def test_single_project_tools_still_filter_by_one_project(jira: _FakeJira) -> None:
     _tool("get_users_worklog")(["JIRAUSER1"], "2026-11-18", "2026-11-24", project="PLAT")
     assert jira.searches[-1]["projectKey"] == ["PLAT"]
+
+
+def test_person_and_team_hours_narrow_to_several_projects(
+    jira: _FakeJira, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _tool("get_users_worklog")(["JIRAUSER1"], "2026-11-18", "2026-11-24", projects=["plat", "BILL"])
+    assert jira.searches[-1]["projectKey"] == ["PLAT", "BILL"]
+
+    _tool("get_user_worklog")(
+        "JIRAUSER1", "2026-11-18", "2026-11-24", project="INFRA", projects=["PLAT"]
+    )
+    assert jira.searches[-1]["projectKey"] == ["INFRA", "PLAT"]
+
+    monkeypatch.setattr(worklogs, "_fetch_team_members", lambda team_id: {})
+    report = _tool("get_team_worklog")(79, "2026-11-18", "2026-11-24", projects=["PLAT"])
+    assert jira.searches[-1]["projectKey"] == ["PLAT"]
+    assert jira.searches[-1]["teamId"] == [79]
+    assert report["projects"] == ["PLAT"]
+
+
+def test_without_projects_nothing_is_narrowed(jira: _FakeJira) -> None:
+    _tool("get_users_worklog")(["JIRAUSER1"], "2026-11-18", "2026-11-24")
+    assert "projectKey" not in jira.searches[-1]
+
+
+def test_plans_keep_only_allocations_in_the_projects() -> None:
+    from jira_mcp.tools.tempo import _in_projects
+
+    allocations = [
+        {"id": 1, "planItem": {"type": "PROJECT", "key": "PLAT"}},
+        {"id": 2, "planItem": {"type": "ISSUE", "key": "BILL-7", "projectKey": "BILL"}},
+        {"id": 3, "planItem": {"type": "ISSUE", "key": "WEB-1"}},
+    ]
+    assert [a["id"] for a in _in_projects(allocations, ["plat", "BILL"])] == [1, 2]
+    assert _in_projects(allocations, None) == allocations
