@@ -10,9 +10,13 @@ Breakdowns compose. When ``day`` is combined with ``project`` and/or ``issue``,
 the project/issue totals are nested *inside each day* (hours per project/issue
 per day). Without ``day`` they are returned flat for the whole period.
 
-``add_worklog`` is the one write here — it posts to Jira's core worklog API
-(``rest/api/2/issue/{key}/worklog``) as the token's owner; Tempo on Server/DC
-reads the same worklogs, so logged time shows up in the reports above.
+There are two writes here, and both run STRICTLY on the user's explicit
+request: ``add_worklog`` posts to Jira's core worklog API
+(``rest/api/2/issue/{key}/worklog``) as the token's owner, and
+``delete_worklog`` removes one via
+``DELETE rest/api/2/issue/{key}/worklog/{id}``. Tempo on Server/DC reads the
+same worklogs, so logged time shows up in the reports above — and a deleted
+worklog disappears from them too, with no separate Tempo call.
 """
 
 from __future__ import annotations
@@ -36,6 +40,10 @@ _ABSENCE_MARKERS = {"absence"}
 
 # Jira duration syntax accepted by the worklog API: "2h", "90m", "1d 4h".
 _TIME_SPENT_RE = re.compile(r"^\d+(\.\d+)?[wdhm](\s*\d+(\.\d+)?[wdhm])*$")
+# Delete targets, checked before any request goes to Jira: PROJ-123 and a
+# plain numeric worklog id (ASCII digits only — no signs, dots or unicode).
+_ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]*-[0-9]+$")
+_WORKLOG_ID_RE = re.compile(r"^[0-9]+$")
 _JIRA_DATETIME_FMT = "%Y-%m-%dT%H:%M:%S.000%z"
 # Hour of the day a date-only ``started`` is anchored at (see _parse_started).
 _DEFAULT_START_HOUR = 9
@@ -376,9 +384,7 @@ def _issue_map(
     }
 
 
-def _account_map(
-    totals: dict[str, int], names: dict[str, str | None]
-) -> dict[str, dict[str, Any]]:
+def _account_map(totals: dict[str, int], names: dict[str, str | None]) -> dict[str, dict[str, Any]]:
     """Render a {account_key: seconds} map, attaching each account's name."""
     return {
         k: {
@@ -458,9 +464,7 @@ def _render_users(
         if "issue" in dims:
             entry["by_issue"] = _issue_map(agg.worker_issue.get(worker, {}), agg.issue_summary)
         if "account" in dims:
-            entry["by_account"] = _account_map(
-                agg.worker_account.get(worker, {}), agg.account_name
-            )
+            entry["by_account"] = _account_map(agg.worker_account.get(worker, {}), agg.account_name)
         out[worker] = entry
     return out
 
@@ -498,8 +502,10 @@ def _member_is_active(entry: dict[str, Any]) -> bool:
     team membership window is still open (``membership.dateTo`` empty, or in
     the future). A closed membership means they moved off the team.
     """
-    member = entry.get("member") if isinstance(entry.get("member"), dict) else {}
-    membership = entry.get("membership") if isinstance(entry.get("membership"), dict) else {}
+    raw_member = entry.get("member")
+    member = raw_member if isinstance(raw_member, dict) else {}
+    raw_membership = entry.get("membership")
+    membership = raw_membership if isinstance(raw_membership, dict) else {}
 
     if member.get("activeInJira") is False:
         return False
@@ -544,7 +550,8 @@ def _fetch_team_members(team_id: int) -> dict[str, dict[str, Any]]:
     members: dict[str, dict[str, Any]] = {}  # preserve order, de-duplicate
     for entry in entries:
         if isinstance(entry, dict) and (key := _member_key(entry)):
-            member = entry.get("member") if isinstance(entry.get("member"), dict) else {}
+            raw_member = entry.get("member")
+            member = raw_member if isinstance(raw_member, dict) else {}
             members.setdefault(
                 key,
                 {
@@ -595,6 +602,20 @@ def _parse_started(started: str | None) -> str:
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=local_tz)
     return moment.strftime(_JIRA_DATETIME_FMT)
+
+
+def _validate_worklog_target(issue_key: str, worklog_id: str | int) -> tuple[str, str]:
+    """Normalise and check a delete target, raising before Jira is ever called."""
+    key = issue_key.strip().upper()
+    if not _ISSUE_KEY_RE.fullmatch(key):
+        raise ValueError(f"issue_key must look like PROJ-123, got {issue_key!r}")
+    wid = str(worklog_id).strip()
+    if not _WORKLOG_ID_RE.fullmatch(wid):
+        raise ValueError(
+            f"worklog_id must be a number (digits only), got {worklog_id!r} — "
+            f"take it from a get_*_worklog report or add_worklog's response"
+        )
+    return key, wid
 
 
 def register(mcp: FastMCP) -> None:
@@ -968,7 +989,8 @@ def register(mcp: FastMCP) -> None:
             ) from exc
 
         resp = resp if isinstance(resp, dict) else {}
-        author = resp.get("author") if isinstance(resp.get("author"), dict) else {}
+        raw_author = resp.get("author")
+        author = raw_author if isinstance(raw_author, dict) else {}
         seconds = int(resp.get("timeSpentSeconds") or 0)
         return {
             "id": resp.get("id"),
@@ -980,4 +1002,59 @@ def register(mcp: FastMCP) -> None:
             "author": author.get("displayName") or author.get("name"),
             "comment": resp.get("comment"),
             "url": f"{jira.url.rstrip('/')}/browse/{issue_key}",
+        }
+
+    @mcp.tool()
+    def delete_worklog(issue_key: str, worklog_id: str | int) -> dict[str, Any]:
+        """Delete a worklog from a Jira issue, as the user who owns the API token.
+
+        CALL THIS TOOL STRICTLY ON THE USER'S EXPLICIT REQUEST. Deletion is
+        irreversible from this server — there is no undelete, and the logged
+        time is gone from every report. Never delete on your own initiative:
+        not to "tidy up" a report, not to "correct" hours, not as a step
+        inferred from some other request. If the user has not asked to delete
+        this exact worklog, ask them first.
+
+        Args:
+            issue_key: The issue the worklog belongs to, e.g. ``PROJ-123``.
+            worklog_id: The worklog's numeric id — take it from a
+                ``get_*_worklog`` report or from ``add_worklog``'s response.
+
+        Returns ``deleted: true`` with the worklog ``id``, ``issue_key`` and a
+        browse link to the issue. Tempo on Server/DC reads the same worklogs,
+        so the deletion shows up in the reports without a separate Tempo call.
+        """
+        key, wid = _validate_worklog_target(issue_key, worklog_id)
+        jira = get_jira()
+        endpoint = f"rest/api/2/issue/{key}/worklog/{wid}"
+        try:
+            # atlassian-python-api (4.0.7) has no delete-worklog method, so go
+            # through the client's own transport, like transition_issue does.
+            jira.delete(f"{jira.resource_url('issue')}/{key}/worklog/{wid}")
+        except HTTPError as exc:
+            response = exc.response
+            status = response.status_code if response is not None else "?"
+            body = response.text.strip() if response is not None else str(exc)
+            if status == 404:
+                raise RuntimeError(
+                    f"Worklog {wid} not found on {key} (already deleted?) at "
+                    f"'{endpoint}'. Server response: {body[:800]}"
+                ) from exc
+            if status == 403:
+                raise RuntimeError(
+                    f"No permission to delete worklog {wid} on {key} (HTTP 403) "
+                    f"at '{endpoint}': the token's owner needs 'Delete Own "
+                    f"Worklogs' (or 'Delete All Worklogs') in the project. "
+                    f"Server response: {body[:800]}"
+                ) from exc
+            raise RuntimeError(
+                f"Deleting worklog failed (HTTP {status}) at 'DELETE {endpoint}'. "
+                f"Server response: {body[:800]}"
+            ) from exc
+
+        return {
+            "deleted": True,
+            "id": int(wid),
+            "issue_key": key,
+            "url": f"{jira.url.rstrip('/')}/browse/{key}",
         }

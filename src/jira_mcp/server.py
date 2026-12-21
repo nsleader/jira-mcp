@@ -31,7 +31,14 @@ from .tools import register_all
 # Tools that change data in Jira. ``--read-only`` leaves them out entirely, so
 # a model on a read-only server cannot even be offered them.
 WRITE_TOOLS = frozenset(
-    {"add_comment", "create_issue", "transition_issue", "assign_issue", "add_worklog"}
+    {
+        "add_comment",
+        "create_issue",
+        "transition_issue",
+        "assign_issue",
+        "add_worklog",
+        "delete_worklog",
+    }
 )
 
 HEALTH_PATH = "/healthz"
@@ -147,7 +154,7 @@ def http_app(settings: ServerSettings | None = None) -> ASGIApp:
 def _parse_args(argv: list[str] | None) -> ServerSettings:
     """Environment (``JIRA_MCP_*``) first, then command-line flags on top."""
     defaults = ServerSettings()
-    parser = argparse.ArgumentParser(prog="jira-mcp", description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="jira-mcp", description=(__doc__ or "").splitlines()[0])
     parser.add_argument("--transport", choices=["stdio", "http"], default=defaults.transport)
     parser.add_argument("--host", default=defaults.host)
     parser.add_argument("--port", type=int, default=defaults.port)
