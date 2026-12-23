@@ -62,7 +62,8 @@ def _agile_field_ids() -> dict[str, str]:
     for field in _all_fields():
         if not field.get("id"):
             continue
-        schema = field.get("schema") if isinstance(field.get("schema"), dict) else {}
+        raw_schema = field.get("schema")
+        schema = raw_schema if isinstance(raw_schema, dict) else {}
         custom = schema.get("custom")
         name = str(field.get("name") or "").strip().lower()
         if custom == _EPIC_NAME_SCHEMA or (custom is None and name == "epic name"):
@@ -255,9 +256,12 @@ def _parse_transitions(payload: dict[str, Any] | None) -> list[dict[str, Any]]:
     for transition in raw if isinstance(raw, list) else []:
         if not isinstance(transition, dict) or not transition.get("id"):
             continue
-        to = transition.get("to") if isinstance(transition.get("to"), dict) else {}
-        category = to.get("statusCategory") if isinstance(to.get("statusCategory"), dict) else {}
-        fields = transition.get("fields") if isinstance(transition.get("fields"), dict) else {}
+        raw_to = transition.get("to")
+        to = raw_to if isinstance(raw_to, dict) else {}
+        raw_category = to.get("statusCategory")
+        category = raw_category if isinstance(raw_category, dict) else {}
+        raw_fields = transition.get("fields")
+        fields = raw_fields if isinstance(raw_fields, dict) else {}
         transitions.append(
             {
                 "id": str(transition["id"]),
@@ -403,11 +407,12 @@ def register(mcp: FastMCP) -> None:
             fields: Optional comma-separated list of fields to return
                 (e.g. ``summary,status,assignee``). Defaults to all fields.
         """
-        issue = get_jira().issue(issue_key, fields=fields)
+        jira = get_jira()
+        issue = jira.issue(issue_key, fields=fields) if fields else jira.issue(issue_key)
         if isinstance(issue, dict) and "fields" in issue:
             names = _custom_field_names()
             issue["fields"] = _name_custom_fields(issue["fields"], names)
-        return issue
+        return issue if isinstance(issue, dict) else {}
 
     @mcp.tool()
     def search_issues(jql: str, limit: int = 50) -> dict[str, Any]:
@@ -426,7 +431,7 @@ def register(mcp: FastMCP) -> None:
             for issue in result["issues"]:
                 if isinstance(issue, dict) and "fields" in issue:
                     issue["fields"] = _name_custom_fields(issue["fields"], names)
-        return result
+        return result if isinstance(result, dict) else {}
 
     @mcp.tool()
     def add_comment(issue_key: str, comment: str) -> dict[str, Any]:
@@ -436,7 +441,8 @@ def register(mcp: FastMCP) -> None:
             issue_key: The issue key, e.g. ``PROJ-123``.
             comment: The comment body (plain text / Jira wiki markup).
         """
-        return get_jira().issue_add_comment(issue_key, comment)
+        resp = get_jira().issue_add_comment(issue_key, comment)
+        return resp if isinstance(resp, dict) else {}
 
     @mcp.tool()
     def get_issue_types(project_key: str | None = None) -> list[dict[str, Any]]:

@@ -77,6 +77,7 @@ def register(mcp: FastMCP) -> None:
                     start=start,
                     limit=_PAGE_SIZE,
                 )
+                page = page if isinstance(page, dict) else {}
                 values = page.get("values", [])
                 for user in values:
                     seen.setdefault(_user_key(user), user)
@@ -103,7 +104,8 @@ def register(mcp: FastMCP) -> None:
             query: Substring to match against group names (default ``users``).
             limit: Maximum number of groups to return (default 20).
         """
-        return get_jira().get_groups(query=query, limit=limit)
+        groups = get_jira().get_groups(query=query, limit=limit)
+        return groups if isinstance(groups, dict) else {}
 
     @mcp.tool()
     def search_users(
@@ -119,9 +121,10 @@ def register(mcp: FastMCP) -> None:
             include_inactive: Include deactivated users in the result.
         """
         # Jira Server/DC expects ``username``; ``query`` is Cloud-only.
-        return get_jira().user_find_by_user_string(
+        users = get_jira().user_find_by_user_string(
             username=query,
             start=0,
             limit=limit,
             include_inactive_users=include_inactive,
         )
+        return [u for u in users if isinstance(u, dict)] if isinstance(users, list) else []

@@ -27,7 +27,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, ParamSpec, TypeVar
+from typing import Any, Generic, ParamSpec, TypeVar
 
 from .config import get_confluence_settings, get_settings
 
@@ -125,7 +125,37 @@ P = ParamSpec("P")
 R = TypeVar("R")
 
 
-def per_connection_cache(maxsize: int) -> Callable[[Callable[P, R]], Callable[P, R]]:
+class CachedFunction(Generic[P, R]):
+    """A callable that caches per connection and exposes ``cache_clear()``."""
+
+    def __init__(self, fn: Callable[P, R], maxsize: int) -> None:
+        self._fn = fn
+        self._maxsize = maxsize
+        self._entries: OrderedDict[tuple[Any, ...], R] = OrderedDict()
+        self._lock = threading.Lock()
+        functools.update_wrapper(self, fn)
+
+    def __call__(self, *args: P.args, **kwargs: P.kwargs) -> R:
+        key = (current().fingerprint, args, tuple(sorted(kwargs.items())))
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+                return self._entries[key]
+        value = self._fn(*args, **kwargs)
+        with self._lock:
+            self._entries[key] = value
+            self._entries.move_to_end(key)
+            while len(self._entries) > self._maxsize:
+                self._entries.popitem(last=False)
+        return value
+
+    def cache_clear(self) -> None:
+        """Drop every cached entry."""
+        with self._lock:
+            self._entries.clear()
+
+
+def per_connection_cache(maxsize: int) -> Callable[[Callable[P, R]], CachedFunction[P, R]]:
     """Like ``functools.lru_cache``, but keyed by the current connection too.
 
     Thread-safe: tool calls run in worker threads. A miss is computed outside
@@ -133,30 +163,7 @@ def per_connection_cache(maxsize: int) -> Callable[[Callable[P, R]], Callable[P,
     Exposes ``cache_clear()`` like ``lru_cache`` does.
     """
 
-    def decorator(fn: Callable[P, R]) -> Callable[P, R]:
-        entries: OrderedDict[tuple[Any, ...], R] = OrderedDict()
-        lock = threading.Lock()
-
-        @functools.wraps(fn)
-        def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-            key = (current().fingerprint, args, tuple(sorted(kwargs.items())))
-            with lock:
-                if key in entries:
-                    entries.move_to_end(key)
-                    return entries[key]
-            value = fn(*args, **kwargs)
-            with lock:
-                entries[key] = value
-                entries.move_to_end(key)
-                while len(entries) > maxsize:
-                    entries.popitem(last=False)
-            return value
-
-        def cache_clear() -> None:
-            with lock:
-                entries.clear()
-
-        wrapper.cache_clear = cache_clear  # type: ignore[attr-defined]
-        return wrapper
+    def decorator(fn: Callable[P, R]) -> CachedFunction[P, R]:
+        return CachedFunction(fn, maxsize)
 
     return decorator

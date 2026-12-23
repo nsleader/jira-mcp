@@ -66,9 +66,12 @@ def _normalize_member(entry: dict[str, Any]) -> dict[str, Any]:
     (role, active window, availability) under ``membership``. Field names vary
     across Tempo versions, so every lookup is defensive.
     """
-    member = entry.get("member") if isinstance(entry.get("member"), dict) else {}
-    membership = entry.get("membership") if isinstance(entry.get("membership"), dict) else {}
-    role = membership.get("role") if isinstance(membership.get("role"), dict) else {}
+    raw_member = entry.get("member")
+    member = raw_member if isinstance(raw_member, dict) else {}
+    raw_membership = entry.get("membership")
+    membership = raw_membership if isinstance(raw_membership, dict) else {}
+    raw_role = membership.get("role")
+    role = raw_role if isinstance(raw_role, dict) else {}
     return {
         # ``key`` is what the worklog ``worker`` field carries — match on this,
         # never on ``login``, which changes (e.g. after a surname change).

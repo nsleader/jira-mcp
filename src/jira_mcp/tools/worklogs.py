@@ -604,18 +604,22 @@ def _parse_started(started: str | None) -> str:
     return moment.strftime(_JIRA_DATETIME_FMT)
 
 
-def _validate_worklog_target(issue_key: str, worklog_id: str | int) -> tuple[str, str]:
+def _validate_worklog_target(issue_key: str, worklog_id: str | int) -> tuple[str, int]:
     """Normalise and check a delete target, raising before Jira is ever called."""
     key = issue_key.strip().upper()
     if not _ISSUE_KEY_RE.fullmatch(key):
         raise ValueError(f"issue_key must look like PROJ-123, got {issue_key!r}")
     wid = str(worklog_id).strip()
-    if not _WORKLOG_ID_RE.fullmatch(wid):
+    try:
+        number = int(wid)
+    except ValueError:
+        number = -1
+    if number < 0 or not _WORKLOG_ID_RE.fullmatch(wid):
         raise ValueError(
             f"worklog_id must be a number (digits only), got {worklog_id!r} — "
             f"take it from a get_*_worklog report or add_worklog's response"
         )
-    return key, wid
+    return key, number
 
 
 def register(mcp: FastMCP) -> None:
@@ -991,7 +995,10 @@ def register(mcp: FastMCP) -> None:
         resp = resp if isinstance(resp, dict) else {}
         raw_author = resp.get("author")
         author = raw_author if isinstance(raw_author, dict) else {}
-        seconds = int(resp.get("timeSpentSeconds") or 0)
+        try:
+            seconds = int(resp.get("timeSpentSeconds") or 0)
+        except (TypeError, ValueError):
+            seconds = 0
         return {
             "id": resp.get("id"),
             "issue_key": issue_key,
@@ -1054,7 +1061,7 @@ def register(mcp: FastMCP) -> None:
 
         return {
             "deleted": True,
-            "id": int(wid),
+            "id": wid,
             "issue_key": key,
             "url": f"{jira.url.rstrip('/')}/browse/{key}",
         }

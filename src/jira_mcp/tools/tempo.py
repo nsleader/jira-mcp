@@ -174,7 +174,10 @@ class _PlanAggregation:
                 f"which is not expanded; its per-day hours may be off"
             )
 
-        seconds_per_day = int(alloc.get("secondsPerDay") or 0)
+        try:
+            seconds_per_day = int(alloc.get("secondsPerDay") or 0)
+        except (TypeError, ValueError):
+            seconds_per_day = 0
         plan_seconds = 0
         for day in _iter_plan_days(alloc, range_from, range_to, working_days):
             plan_seconds += seconds_per_day

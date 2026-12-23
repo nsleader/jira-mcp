@@ -64,13 +64,19 @@ def test_match_transition_prefers_the_target_status() -> None:
             ]
         }
     )
-    assert issues._match_transition(transitions, "ready for test")["id"] == "3"
+    match = issues._match_transition(transitions, "ready for test")
+    assert match is not None
+    assert match["id"] == "3"
 
 
 def test_match_transition_falls_back_to_name_then_id() -> None:
     transitions = issues._parse_transitions(_PAYLOAD)
-    assert issues._match_transition(transitions, "Start Progress")["id"] == "11"
-    assert issues._match_transition(transitions, "41")["to_status"] == "Ready For Test"
+    by_name = issues._match_transition(transitions, "Start Progress")
+    assert by_name is not None
+    assert by_name["id"] == "11"
+    by_id = issues._match_transition(transitions, "41")
+    assert by_id is not None
+    assert by_id["to_status"] == "Ready For Test"
 
 
 def test_match_transition_returns_none_for_an_unreachable_status() -> None:

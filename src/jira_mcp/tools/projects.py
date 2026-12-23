@@ -40,8 +40,10 @@ def _role_ids(project_key: str) -> dict[str, int]:
     roles: dict[str, int] = {}
     for name, url in resp.items():
         tail = str(url).rstrip("/").rsplit("/", 1)[-1]
-        if tail.isdigit():
+        try:
             roles[name] = int(tail)
+        except ValueError:
+            continue
     return roles
 
 
@@ -92,10 +94,11 @@ def register(mcp: FastMCP) -> None:
             expand: Optional comma-separated list of fields to expand
                 (e.g. ``description,lead,url``).
         """
-        return get_jira().get_all_projects(
+        projects = get_jira().get_all_projects(
             included_archived=include_archived,
             expand=expand,
         )
+        return [p for p in projects if isinstance(p, dict)] if isinstance(projects, list) else []
 
     @mcp.tool()
     def get_project(project_key: str, expand: str | None = None) -> dict[str, Any]:
@@ -106,7 +109,8 @@ def register(mcp: FastMCP) -> None:
             expand: Optional comma-separated list of fields to expand
                 (e.g. ``description,lead,url``).
         """
-        return get_jira().get_project(project_key, expand=expand)
+        project = get_jira().get_project(project_key, expand=expand)
+        return project if isinstance(project, dict) else {}
 
     @mcp.tool()
     def get_project_roles(

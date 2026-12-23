@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import unquote, urlparse
 
@@ -170,7 +170,9 @@ def _to_markdown(markup: str) -> str:
         for node in soup.find_all(tag):
             value = node.get(attr)
             if value:
-                node[attr] = _absolute(str(value))
+                absolute = _absolute(str(value))
+                if absolute:
+                    node[attr] = absolute
     text = markdownify(
         str(soup),
         heading_style="ATX",
@@ -235,9 +237,12 @@ def _page_url(page: dict[str, Any]) -> str | None:
 
 def _page_meta(page: dict[str, Any]) -> dict[str, Any]:
     """Flatten the metadata every page-shaped result carries."""
-    space = page.get("space") if isinstance(page.get("space"), dict) else {}
-    version = page.get("version") if isinstance(page.get("version"), dict) else {}
-    history = page.get("history") if isinstance(page.get("history"), dict) else {}
+    raw_space = page.get("space")
+    space = raw_space if isinstance(raw_space, dict) else {}
+    raw_version = page.get("version")
+    version = raw_version if isinstance(raw_version, dict) else {}
+    raw_history = page.get("history")
+    history = raw_history if isinstance(raw_history, dict) else {}
     return {
         "id": page.get("id"),
         "title": page.get("title"),
@@ -271,10 +276,12 @@ def _search(cql: str, limit: int, start: int, include_archived: bool) -> dict[st
 
 def _search_hit(hit: dict[str, Any]) -> dict[str, Any]:
     """Flatten one ``rest/api/search`` result into id / title / space / excerpt."""
-    content = hit.get("content") if isinstance(hit.get("content"), dict) else {}
+    raw_content = hit.get("content")
+    content = raw_content if isinstance(raw_content, dict) else {}
     container = hit.get("resultGlobalContainer")
     container = container if isinstance(container, dict) else {}
-    space = content.get("space") if isinstance(content.get("space"), dict) else {}
+    raw_space = content.get("space")
+    space = raw_space if isinstance(raw_space, dict) else {}
     return {
         "id": content.get("id"),
         "title": _clean_highlight(hit.get("title")) or content.get("title"),
@@ -339,7 +346,7 @@ def _fetch_page(
     return result
 
 
-def _iter_spaces() -> Iterator[dict[str, Any]]:
+def _iter_spaces() -> Iterable[dict[str, Any]]:
     """Yield every space on the instance, fetching one page at a time.
 
     ``rest/api/space`` returns far fewer spaces than a real instance has, so
@@ -355,9 +362,9 @@ def _iter_spaces() -> Iterator[dict[str, Any]]:
         except HTTPError as exc:
             raise _http_error("space listing", "rest/api/space", exc) from exc
 
-        batch = response.get("results", []) if isinstance(response, dict) else response
-        batch = [s for s in (batch or []) if isinstance(s, dict)]
-        yield from batch
+        raw = response.get("results", []) if isinstance(response, dict) else response
+        batch: list[dict[str, Any]] = [s for s in (raw or []) if isinstance(s, dict)]
+        yield from list(batch)
         if len(batch) < _SPACE_PAGE:
             return
         start += _SPACE_PAGE
